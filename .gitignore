@@ -1,0 +1,13 @@
+# 密钥与环境配置，绝不提交
+backend/.env
+
+# 运行时产物
+backend/xiaoq.db
+backend/chroma_data/
+backend/__pycache__/
+desktop_pet/data/
+**/__pycache__/
+
+# 前端
+frontend/node_modules/
+frontend/dist/
