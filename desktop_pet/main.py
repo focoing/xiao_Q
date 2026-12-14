@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QApplication,
     QDialog,
     QLabel,
+    QLineEdit,
     QMenu,
     QSystemTrayIcon,
     QTextBrowser,
@@ -22,14 +23,16 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from . import brain
+from . import brain, chat
 from .capture import active_window, idle_seconds
 from .config import settings
 from .store import Store
 
 
 class PetWindow(QWidget):
-    """桌宠本体：透明置顶、可拖动、双击看报告。"""
+    """桌宠本体：透明置顶、可拖动、单击聊天、双击看报告。"""
+
+    chat_requested = pyqtSignal()
 
     def __init__(self, controller: "Controller"):
         super().__init__()
@@ -41,6 +44,7 @@ class PetWindow(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self._drag_offset = None
+        self._press_pos = None
         self._bubble = None
 
         self.label = QLabel(self)
@@ -62,22 +66,30 @@ class PetWindow(QWidget):
             self.label.setStyleSheet("font-size: 96px;")
         self.resize(self.label.sizeHint())
 
-    # ---- 拖动 ----
+    # ---- 拖动 / 单击 ----
     def mousePressEvent(self, event):
         self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+        self._press_pos = event.globalPosition().toPoint()
 
     def mouseMoveEvent(self, event):
         if self._drag_offset is not None:
             self.move(event.globalPosition().toPoint() - self._drag_offset)
 
     def mouseReleaseEvent(self, event):
+        # 松开时几乎没挪动 = 单击，触发聊天；挪动过 = 拖动
+        if (
+            self._press_pos is not None
+            and (event.globalPosition().toPoint() - self._press_pos).manhattanLength() < 6
+        ):
+            self.chat_requested.emit()
         self._drag_offset = None
+        self._press_pos = None
 
     def mouseDoubleClickEvent(self, event):
         self.controller.request_report()
 
     # ---- 气泡 ----
-    def show_bubble(self, text: str, secs: int = 8):
+    def _ensure_bubble(self) -> QLabel:
         if self._bubble is None:
             self._bubble = QLabel()
             self._bubble.setWindowFlags(
@@ -93,31 +105,111 @@ class PetWindow(QWidget):
             )
             self._bubble.setWordWrap(True)
             self._bubble.setMaximumWidth(340)
-        self._bubble.setText(text)
+        return self._bubble
+
+    def _place_bubble(self):
         self._bubble.adjustSize()
-        bubble_h = self._bubble.height()
         screen = QApplication.primaryScreen().availableGeometry()
-        x = min(max(self.x() + self.width() // 2 - self._bubble.width() // 2, screen.left()),
-                screen.right() - self._bubble.width())
+        x = min(
+            max(self.x() + self.width() // 2 - self._bubble.width() // 2, screen.left()),
+            screen.right() - self._bubble.width(),
+        )
         # 默认挂在头顶；贴近屏幕顶部时改挂脚下
-        y = self.y() - bubble_h - 8
+        y = self.y() - self._bubble.height() - 8
         if y < screen.top():
             y = self.y() + self.height() + 8
         self._bubble.move(x, y)
-        self._bubble.show()
-        QTimer.singleShot(secs * 1000, self._bubble.hide)
+
+    def show_bubble(self, text: str, secs: int = 8):
+        bubble = self._ensure_bubble()
+        bubble.setText(text)
+        bubble.show()
+        self._place_bubble()
+        QTimer.singleShot(secs * 1000, bubble.hide)
+
+    # ---- 聊天流式回复：头顶气泡边收边显示 ----
+    def stream_start(self):
+        bubble = self._ensure_bubble()
+        bubble.setText("…")
+        bubble.show()
+        self._place_bubble()
+
+    def stream_chunk(self, text: str):
+        if self._bubble is None or not self._bubble.isVisible():
+            return
+        self._bubble.setText(self._bubble.text() + text)
+        self._place_bubble()
+
+    def stream_done(self):
+        if self._bubble is not None:
+            QTimer.singleShot(8000, self._bubble.hide)
+
+
+class ChatInput(QWidget):
+    """单击桌宠后弹出的输入框（挂在宠物脚下，回车发送）。"""
+
+    submitted = pyqtSignal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.edit = QLineEdit()
+        self.edit.setPlaceholderText("对小Q说点什么，回车发送…")
+        self.edit.setFixedWidth(340)
+        self.edit.setStyleSheet(
+            "QLineEdit { background: rgba(255,255,255,0.94); color: #333;"
+            " border: 1px solid #ccc; border-radius: 12px;"
+            " padding: 6px 12px; font-size: 13px; }"
+        )
+        self.edit.returnPressed.connect(self._submit)
+        layout.addWidget(self.edit)
+        self.setLayout(layout)
+
+    def _submit(self):
+        text = self.edit.text().strip()
+        if text:
+            self.submitted.emit(text)
+        self.edit.clear()
+
+    def toggle_near(self, pet: PetWindow):
+        if self.isVisible():
+            self.hide()
+            return
+        self.edit.clear()
+        self.setFixedWidth(340)
+        self.setFixedHeight(self.edit.sizeHint().height())
+        screen = QApplication.primaryScreen().availableGeometry()
+        x = min(
+            max(pet.x() + pet.width() // 2 - self.width() // 2, screen.left()),
+            screen.right() - self.width(),
+        )
+        self.move(x, pet.y() + pet.height() + 8)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.edit.setFocus(Qt.FocusReason.OtherFocusReason)
 
 
 class Controller(QObject):
-    """采样 → 会话聚合 → 后台 LLM 分析 → 每日报告。"""
+    """采样 → 会话聚合 → 后台 LLM 分析 → 每日报告 + 对话。"""
 
     bubble = pyqtSignal(str)
     report = pyqtSignal(str)
+    chat_started = pyqtSignal()
+    chat_chunk = pyqtSignal(str)
+    chat_done = pyqtSignal()
 
     def __init__(self, store: Store):
         super().__init__()
         self.store = store
         self.current: dict | None = None
+        self._chatting = False
         self.sampler = QTimer()
         self.sampler.timeout.connect(self._tick)
 
@@ -176,6 +268,28 @@ class Controller(QObject):
             except Exception as exc:  # 网络抖动等不打断主循环
                 print("[pet] analysis error:", exc)
 
+    # ---- 对话（单击桌宠触发）----
+    def send_chat(self, text: str):
+        if self._chatting:
+            return
+        self._chatting = True
+        # 把今天看过的活动作为上下文喂给小Q，让它"知道"你在忙什么
+        stats = self.store.today_stats()
+        ctx = "；".join(
+            f"{i['category']}·{i['topic']} {i['minutes']}分钟"
+            for i in stats["items"][:6]
+        )
+        self.chat_started.emit()
+
+        def run():
+            try:
+                chat.chat(text, ctx, on_chunk=self.chat_chunk.emit)
+            finally:
+                self._chatting = False
+                self.chat_done.emit()
+
+        threading.Thread(target=run, daemon=True).start()
+
     # ---- 每日报告（双击桌宠或托盘菜单触发）----
     def request_report(self):
         def run():
@@ -233,6 +347,14 @@ def main():
     pet = PetWindow(controller)
     controller.bubble.connect(pet.show_bubble)
     controller.report.connect(lambda text: show_report_dialog(text, pet))
+    controller.chat_started.connect(pet.stream_start)
+    controller.chat_chunk.connect(pet.stream_chunk)
+    controller.chat_done.connect(pet.stream_done)
+
+    # 单击桌宠 → 脚下弹出输入框，回车发送，回复在头顶气泡流式吐字
+    chat_input = ChatInput()
+    pet.chat_requested.connect(lambda: chat_input.toggle_near(pet))
+    chat_input.submitted.connect(controller.send_chat)
 
     # 托盘：立绘第一帧当图标
     icon = QIcon()
@@ -242,6 +364,9 @@ def main():
         icon = QIcon(movie.currentPixmap().scaled(64, 64))
     tray = QSystemTrayIcon(icon, APP)
     menu = QMenu()
+    act_chat = menu.addAction("和小Q聊天 💬")
+    act_chat.triggered.connect(lambda: chat_input.toggle_near(pet))
+    menu.addAction(act_chat)
     act_report = menu.addAction("今日成长报告 🌱")
     act_report.triggered.connect(controller.request_report)
     act_quit = menu.addAction("退出")
@@ -250,7 +375,7 @@ def main():
     tray.show()
 
     pet.show()
-    pet.show_bubble("我上线啦，会默默记下你的学习时光，双击我看报告 🐣", 6)
+    pet.show_bubble("我上线啦🐣 单击我聊天，双击我看成长报告，拖动可以挪窝~", 6)
 
     APP.exec()
 
