@@ -42,8 +42,15 @@ async def history(session_id: str):
 @app.delete("/api/history/{session_id}")
 async def clear_history(session_id: str):
     storage.clear_history(session_id)
+    storage.clear_profile(session_id)
     memory.clear(session_id)
     return {"ok": True}
+
+
+@app.get("/api/profile/{session_id}")
+async def list_profile(session_id: str):
+    """调试用：查看结构化长期档案（SQLite）。"""
+    return {"profile": storage.get_profile(session_id, settings.profile_limit)}
 
 
 @app.get("/api/memories/{session_id}")

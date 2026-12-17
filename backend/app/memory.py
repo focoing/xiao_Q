@@ -76,9 +76,13 @@ async def add(session_id: str, text: str) -> bool:
         # 降级：本轮记忆丢了就丢了，不影响本次对话结果
         return False
     col = _get_collection()
-    # 去重：余弦空间下 distance = 1 - 相似度
-    if col.count() > 0:
-        res = col.query(query_embeddings=[emb], n_results=1)
+    # 去重：余弦空间下 distance = 1 - 相似度；只在同一 session 内比较
+    if col.get(where={"session_id": session_id}, limit=1)["ids"]:
+        res = col.query(
+            query_embeddings=[emb],
+            n_results=1,
+            where={"session_id": session_id},
+        )
         dists = res["distances"][0] if res["distances"] else []
         if dists and 1 - dists[0] > settings.memory_dedup_threshold:
             return False

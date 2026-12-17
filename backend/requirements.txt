@@ -1,4 +1,13 @@
+# ---- backend（对话/记忆/笔记 RAG）----
 fastapi>=0.115.0
 uvicorn[standard]>=0.30.0
 openai>=1.40.0
 chromadb>=1.0.0
+python-dotenv>=1.0.0
+
+# ---- desktop_pet（桌宠与只读观测）----
+PyQt6>=6.6.0
+psutil>=5.9.0
+pywin32>=306
+watchdog>=4.0.0
+pypdf>=4.2.0

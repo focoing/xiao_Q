@@ -56,8 +56,10 @@ async def _open_stream_with_retry(system_prompt: str, session_id: str):
 async def chat_stream(session_id: str, user_message: str):
     storage.save_message(session_id, "user", user_message)
 
-    # 检索与当前消息相关的长期记忆，注入人设（不可用时自动降级为空）
-    memories = await memory.search(user_message, session_id)
+    # 分层记忆：SQLite 档案（稳定事实）+ 向量检索（模糊召回），嵌入不可用时自动降级
+    profile = [p["content"] for p in storage.get_profile(session_id, 15)]
+    recalled = await memory.search(user_message, session_id)
+    memories = profile + [m for m in recalled if m not in profile]
     system_prompt = build_system_prompt(memories)
 
     chunks = []

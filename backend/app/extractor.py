@@ -4,7 +4,7 @@ import json
 import logging
 import re
 
-from app import memory
+from app import memory, storage
 from app.config import settings
 from app.guard import embedding_gate
 from app.llm import get_client
@@ -28,7 +28,7 @@ EXTRACT_PROMPT = """你是记忆提取器。分析下面这轮对话，提取"�
 小Q：{assistant}
 
 严格输出 JSON（不要 markdown 代码块，不要解释）：
-{{"memories": ["事实1", "事实2"]}}
+{{"memories": [{{"kind": "喜好|习惯|背景|人物|计划|情绪|其他", "content": "一条简短中文事实，第三人称用户开头"}}]}}
 没有值得记住的就输出 {{"memories": []}}"""
 
 
@@ -67,8 +67,19 @@ async def extract_and_store(session_id: str, user_message: str, assistant_reply:
         content = resp.choices[0].message.content or ""
         data = _parse_json(content)
         for fact in data.get("memories", []):
-            if isinstance(fact, str) and fact.strip():
-                await memory.add(session_id, fact)
+            # 兼容两种格式：老格式纯字符串 / 新格式带 kind 的结构体
+            if isinstance(fact, str):
+                kind, text = "其他", fact
+            elif isinstance(fact, dict):
+                kind, text = str(fact.get("kind", "其他")), str(fact.get("content", ""))
+            else:
+                continue
+            text = text.strip()
+            if not text:
+                continue
+            # 双写：向量库负责语义召回，SQLite 档案负责稳定枚举与注入
+            await memory.add(session_id, text)
+            storage.upsert_profile(session_id, kind[:8], text, source="chat")
     except Exception as e:
         # 记忆提炼失败不影响主流程；LLM 提炼环节自身挂了记一条 warning，
         # embedding 环节的降级日志由闸门负责，不重复记
