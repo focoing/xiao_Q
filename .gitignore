@@ -6,6 +6,7 @@ backend/xiaoq.db
 backend/chroma_data/
 backend/__pycache__/
 desktop_pet/data/
+desktop_pet/notes/
 **/__pycache__/
 
 # 前端

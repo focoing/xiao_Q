@@ -46,7 +46,14 @@ def _chat(prompt: str, system: str, temperature: float) -> str:
 def _extract_json(text: str) -> dict:
     text = text.strip()
     text = re.sub(r"^```(?:json)?|```$", "", text, flags=re.MULTILINE).strip()
-    return json.loads(text)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        # 模型偶尔会在 JSON 前后带一句废话，兜底截取最外层对象
+        match = re.search(r"\{.*\}", text, re.DOTALL)
+        if not match:
+            raise
+        return json.loads(match.group(0))
 
 
 def analyze_sessions(sessions: list[dict]) -> list[dict]:
@@ -68,6 +75,7 @@ def analyze_sessions(sessions: list[dict]) -> list[dict]:
     )
     reply = _chat(prompt, "你是严格输出 JSON 的行为分析助手，不要输出其他文字。", 0.2)
     data = _extract_json(reply)
+    minutes = {item["id"]: item["minutes"] for item in items}
     results = []
     for item in data.get("results", []):
         sid = item.get("id")
@@ -76,6 +84,7 @@ def analyze_sessions(sessions: list[dict]) -> list[dict]:
         results.append(
             {
                 "id": sid,
+                "minutes": minutes.get(sid, 0),
                 "category": str(item.get("category", "其他"))[:8],
                 "topic": str(item.get("topic", ""))[:20],
                 "summary": str(item.get("summary", ""))[:60],
@@ -98,3 +107,39 @@ def daily_report(stats: dict) -> str:
         0.7,
     )
     return reply.strip()
+
+
+REFLECT_SYSTEM = (
+    "你是小Q的反思模块：只看精简摘要，不做长篇分析。\n"
+    "任务：判断用户这段时间在做什么、有没有偏航或过度消耗，然后给出：\n"
+    "1) insight：一句客观观察（30字内）；\n"
+    "2) reminder：一句温和可执行的提醒（40字内），不值得提醒就留空串；\n"
+    "3) note_title / note：只有这段活动确实值得沉淀时才写一条 markdown 复盘笔记"
+    "（正文 120 字内），否则都留空串。\n"
+    "要求：别重复摘要里的字面内容，别说教，严格输出 JSON。"
+)
+
+
+def reflect(summary: str, stats: dict, notes: list[str] | None = None) -> dict:
+    """反思推理：精简摘要 + 今日统计 + 笔记片段 → 观察/提醒/复盘笔记。"""
+    payload = {
+        "活动摘要": summary,
+        "今日统计": stats,
+        "过往笔记片段": notes or [],
+    }
+    prompt = (
+        json.dumps(payload, ensure_ascii=False)
+        + '\n\n严格输出：{"insight":"","reminder":"","note_title":"","note":""}'
+    )
+    try:
+        data = _extract_json(_chat(prompt, REFLECT_SYSTEM, 0.3))
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        "insight": str(data.get("insight", "")).strip()[:80],
+        "reminder": str(data.get("reminder", "")).strip()[:80],
+        "note_title": str(data.get("note_title", "")).strip()[:40],
+        "note": str(data.get("note", "")).strip()[:800],
+    }
